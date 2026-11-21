@@ -49,7 +49,7 @@ const PiLogin = () => {
     try {
       setLoading(true);
       await window.Pi.createPayment({
-        amount: 0.001,
+        amount: 0.01,
         memo: "GPNR 프로젝트 후원",
         metadata: { orderId: `donation-${Date.now()}` },
       }, {
@@ -57,7 +57,7 @@ const PiLogin = () => {
           console.log("결제 승인 대기:", paymentId);
         },
         onReadyForServerCompletion: (paymentId: string, txid: string) => {
-          alert("성공적으로 0.001 Test Pi를 후원했습니다!");
+          alert("성공적으로 0.01 Test Pi를 후원했습니다!");
           setLoading(false);
         },
         onCancel: () => setLoading(false),
