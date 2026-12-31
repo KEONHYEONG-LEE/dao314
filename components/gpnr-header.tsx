@@ -54,6 +54,7 @@ export function GpnrHeader({
   const [isPatron, setIsPatron] = useState(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const approvingPaymentIdsRef = useRef<Set<string>>(new Set());
 
   const { user, isAuthenticated, logout } = usePiNetworkAuthentication();
 
@@ -155,6 +156,47 @@ export function GpnrHeader({
     });
   };
 
+  const postPaymentAction = useCallback(
+    async (
+      url: string,
+      payload: { paymentId: string; txid?: string }
+    ) => {
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 15000);
+
+      try {
+        const res = await fetch(url, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+          signal: controller.signal,
+        });
+
+        const rawText = await res.text();
+        let data: any = null;
+        try {
+          data = rawText ? JSON.parse(rawText) : null;
+        } catch {
+          data = rawText;
+        }
+
+        if (!res.ok) {
+          const message =
+            data?.error ||
+            data?.message ||
+            (typeof data === "string" && data) ||
+            `HTTP ${res.status}`;
+          throw new Error(message);
+        }
+
+        return data;
+      } finally {
+        clearTimeout(timeoutId);
+      }
+    },
+    []
+  );
+
   const handleDonation = useCallback(async () => {
     if (isPaying) return;
 
@@ -187,15 +229,24 @@ export function GpnrHeader({
         },
         {
           onReadyForServerApproval: async (paymentId: string) => {
+            if (!paymentId || approvingPaymentIdsRef.current.has(paymentId)) {
+              return;
+            }
+            approvingPaymentIdsRef.current.add(paymentId);
             try {
-              const res = await fetch(`${origin}/api/payments/approve`, {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ paymentId }),
+              await postPaymentAction(`${origin}/api/payments/approve`, {
+                paymentId,
               });
-              if (!res.ok) throw new Error("Approval failed");
-            } catch {
-              console.warn("Client approval fallback active");
+            } catch (error: any) {
+              console.error("Approval failed:", error);
+              setIsPaying(false);
+              showToast(
+                currentLang === "ko"
+                  ? `결제 승인 실패: ${error?.message || "서버 응답 오류"}`
+                  : `Approval failed: ${error?.message || "Server error"}`
+              );
+            } finally {
+              approvingPaymentIdsRef.current.delete(paymentId);
             }
           },
           onReadyForServerCompletion: async (
@@ -203,47 +254,57 @@ export function GpnrHeader({
             txid: string
           ) => {
             try {
-              await fetch(`${origin}/api/payments/complete`, {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ paymentId, txid }),
+              await postPaymentAction(`${origin}/api/payments/complete`, {
+                paymentId,
+                txid,
               });
-            } catch {
-              console.warn("Client completion fallback active");
-            }
 
-            try {
-              localStorage.setItem("gpnr_is_donator", "true");
-              window.dispatchEvent(new Event("gpnrPatronChange"));
-            } catch {
-              // ignore storage errors
-            }
+              try {
+                localStorage.setItem("gpnr_is_donator", "true");
+                window.dispatchEvent(new Event("gpnrPatronChange"));
+              } catch {
+                // ignore storage errors
+              }
 
-            setIsPatron(true);
-            setIsPaying(false);
-            showToast(
-              currentLang === "ko"
-                ? "🎉 0.01 Pi 후원 완료! GPNR Patron 뱃지가 부여되었습니다."
-                : "🎉 0.01 Pi Donation completed! GPNR Patron badge granted."
-            );
+              setIsPatron(true);
+              showToast(
+                currentLang === "ko"
+                  ? "🎉 0.01 Pi 후원 완료! GPNR Patron 뱃지가 부여되었습니다."
+                  : "🎉 0.01 Pi Donation completed! GPNR Patron badge granted."
+              );
+            } catch (error: any) {
+              console.error("Completion failed:", error);
+              showToast(
+                currentLang === "ko"
+                  ? `완료 처리 실패: ${error?.message || "서버 응답 오류"}`
+                  : `Completion failed: ${error?.message || "Server error"}`
+              );
+            } finally {
+              setIsPaying(false);
+            }
           },
           onCancel: () => {
             setIsPaying(false);
           },
-          onError: () => {
+          onError: (error: any) => {
             setIsPaying(false);
             showToast(
               currentLang === "ko"
-                ? "결제 중 오류가 발생했습니다."
-                : "Payment error occurred."
+                ? `결제 중 오류가 발생했습니다: ${error?.message || ""}`
+                : `Payment error occurred: ${error?.message || ""}`
             );
           },
         }
       );
-    } catch {
+    } catch (error: any) {
       setIsPaying(false);
+      showToast(
+        currentLang === "ko"
+          ? `결제창 오류: ${error?.message || "다시 시도해 주세요."}`
+          : `Payment modal error: ${error?.message || "Please try again."}`
+      );
     }
-  }, [currentLang, isPaying, showToast, user]);
+  }, [currentLang, isPaying, postPaymentAction, showToast, user]);
 
   if (!mounted) return null;
 
