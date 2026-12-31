@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 
 declare global {
   interface Window {
@@ -67,6 +67,7 @@ export function usePiNetworkAuthentication() {
   const [user, setUser] = useState<PiUser | null>(null);
   const [isAuthenticated, setIsAuthenticated] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
+  const authenticatingRef = useRef(false);
 
   const syncFromStorage = useCallback(() => {
     const saved = readStoredId();
@@ -80,11 +81,22 @@ export function usePiNetworkAuthentication() {
   }, []);
 
   const handleIncompletePayment = useCallback(async (payment: any) => {
-    console.log("미완료 결제 건 발견 및 처리 시도:", payment);
+    const paymentId = payment?.identifier || payment?.paymentId;
+    const txid = payment?.transaction?.txid;
+    console.warn("미완료 결제 건 발견:", { paymentId, txid, payment });
+
+    if (!paymentId) return;
+
     try {
-      // 필요 시 서버 미완료 결제 정리 엔드포인트 연동
+      if (txid) {
+        await fetch("/api/payments/complete", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ paymentId, txid }),
+        });
+      }
     } catch (err) {
-      console.error("미완료 결제 처리 중 오류 발생:", err);
+      console.error("미완료 결제 정리 중 오류 발생:", err);
     }
   }, []);
 
@@ -92,6 +104,9 @@ export function usePiNetworkAuthentication() {
     if (typeof window === "undefined") return;
 
     let cancelled = false;
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    let attempts = 0;
+
     syncFromStorage();
     setIsLoading(false);
 
@@ -105,9 +120,18 @@ export function usePiNetworkAuthentication() {
     window.addEventListener(AUTH_SYNC_EVENT, onStorageSync);
 
     const initializePiAuth = async () => {
-      try {
-        if (!window.Pi) return;
+      if (cancelled || authenticatingRef.current) return;
 
+      if (!window.Pi) {
+        if (attempts < 10) {
+          attempts += 1;
+          retryTimer = setTimeout(initializePiAuth, 500);
+        }
+        return;
+      }
+
+      authenticatingRef.current = true;
+      try {
         if (!window.__gpnrPiInitialized) {
           window.Pi.init({ version: "2.0", sandbox: false });
           window.__gpnrPiInitialized = true;
@@ -137,6 +161,8 @@ export function usePiNetworkAuthentication() {
         if (!cancelled) {
           console.warn("Pi SDK 자동 인증 스킵/오류:", error);
         }
+      } finally {
+        authenticatingRef.current = false;
       }
     };
 
@@ -144,6 +170,7 @@ export function usePiNetworkAuthentication() {
 
     return () => {
       cancelled = true;
+      if (retryTimer) clearTimeout(retryTimer);
       window.removeEventListener("storage", onStorageSync);
       window.removeEventListener(AUTH_SYNC_EVENT, onStorageSync);
     };
