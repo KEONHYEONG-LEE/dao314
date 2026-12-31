@@ -1,7 +1,6 @@
-// @ts-nocheck
 "use client";
 
-import React, { useState, useEffect, Fragment } from "react";
+import React, { useState, useEffect, useRef, Fragment } from "react";
 import {
   User,
   ChevronUp,
@@ -14,6 +13,12 @@ import {
 import { cn } from "@/lib/utils";
 import { usePiNetworkAuthentication } from "../hooks/use-pi-network-authentication";
 
+declare global {
+  interface Window {
+    Pi?: any;
+  }
+}
+
 const STYLE_ID = "gpnr-pi-login-hide-goog-style";
 
 const PiLogin = () => {
@@ -23,6 +28,8 @@ const PiLogin = () => {
   const [isAuthModalOpen, setIsAuthModalOpen] = useState(false);
   const [inputAddress, setInputAddress] = useState("");
   const [loading, setLoading] = useState(false);
+
+  const approvingPaymentIdsRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
     if (typeof document === "undefined") return;
@@ -39,6 +46,46 @@ const PiLogin = () => {
     `;
     document.head.appendChild(style);
   }, []);
+
+  const postPaymentAction = async (
+    endpoint: "/api/payments/approve" | "/api/payments/complete",
+    payload: { paymentId: string; txid?: string }
+  ) => {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 15000);
+
+    try {
+      const response = await fetch(endpoint, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(payload),
+        signal: controller.signal,
+      });
+
+      const rawText = await response.text();
+      let data: any = null;
+      try {
+        data = rawText ? JSON.parse(rawText) : null;
+      } catch {
+        data = rawText;
+      }
+
+      if (!response.ok) {
+        const message =
+          data?.error ||
+          data?.message ||
+          (typeof data === "string" && data) ||
+          `서버 요청 실패 (HTTP ${response.status})`;
+        throw new Error(message);
+      }
+
+      return data;
+    } finally {
+      clearTimeout(timeoutId);
+    }
+  };
 
   const handleSupport = async () => {
     if (typeof window === "undefined" || !window.Pi) {
@@ -63,18 +110,47 @@ const PiLogin = () => {
           metadata: { orderId: `donation-${Date.now()}` },
         },
         {
-          onReadyForServerApproval: (paymentId: string) => {
+          onReadyForServerApproval: async (paymentId: string) => {
             console.log("결제 승인 대기:", paymentId);
-          },
-          onReadyForServerCompletion: (_paymentId: string, _txid: string) => {
-            try {
-              localStorage.setItem("gpnr_is_donator", "true");
-              window.dispatchEvent(new Event("gpnrPatronChange"));
-            } catch {
-              // ignore storage errors
+            if (!paymentId || approvingPaymentIdsRef.current.has(paymentId)) {
+              return;
             }
-            alert("성공적으로 0.01 Pi를 후원했습니다!");
-            setLoading(false);
+            approvingPaymentIdsRef.current.add(paymentId);
+            try {
+              await postPaymentAction("/api/payments/approve", { paymentId });
+            } catch (error: any) {
+              console.error("서버 승인 실패:", error);
+              alert(
+                `결제 승인에 실패했습니다: ${error?.message || "알 수 없는 오류"}`
+              );
+              setLoading(false);
+            } finally {
+              approvingPaymentIdsRef.current.delete(paymentId);
+            }
+          },
+          onReadyForServerCompletion: async (paymentId: string, txid: string) => {
+            try {
+              await postPaymentAction("/api/payments/complete", {
+                paymentId,
+                txid,
+              });
+              try {
+                localStorage.setItem("gpnr_is_donator", "true");
+                window.dispatchEvent(new Event("gpnrPatronChange"));
+              } catch {
+                // ignore storage errors
+              }
+              alert("성공적으로 0.01 Pi를 후원했습니다!");
+            } catch (error: any) {
+              console.error("서버 완료 처리 실패:", error);
+              alert(
+                `결제는 전송되었으나 완료 처리에 실패했습니다: ${
+                  error?.message || "알 수 없는 오류"
+                }`
+              );
+            } finally {
+              setLoading(false);
+            }
           },
           onCancel: () => setLoading(false),
           onError: (error: Error) => {
@@ -83,8 +159,8 @@ const PiLogin = () => {
           },
         }
       );
-    } catch {
-      alert("결제창을 열 수 없습니다.");
+    } catch (error: any) {
+      alert(error?.message || "결제창을 열 수 없습니다.");
       setLoading(false);
     }
   };
@@ -135,7 +211,9 @@ const PiLogin = () => {
       // ignore storage errors
     }
 
-    const combo = document.querySelector(".goog-te-combo") as HTMLSelectElement | null;
+    const combo = document.querySelector(
+      ".goog-te-combo"
+    ) as HTMLSelectElement | null;
     if (combo) {
       combo.value = code;
       combo.dispatchEvent(new Event("change"));
@@ -206,8 +284,12 @@ const PiLogin = () => {
                 <KeyRound className="h-6 w-6" />
               </div>
               <div>
-                <h3 className="text-lg font-black text-white">KYC인증ID 로그인</h3>
-                <p className="text-xs text-slate-400">GPNR 글로벌 앱 관리 그룹</p>
+                <h3 className="text-lg font-black text-white">
+                  KYC인증ID 로그인
+                </h3>
+                <p className="text-xs text-slate-400">
+                  GPNR 글로벌 앱 관리 그룹
+                </p>
               </div>
             </div>
 
