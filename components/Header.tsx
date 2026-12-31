@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { usePiNetworkAuthentication } from "../hooks/use-pi-network-authentication";
 
 // Pi SDK window 객체 타입 확장
@@ -11,23 +11,109 @@ declare global {
 }
 
 interface HeaderProps {
-  currentCategory?: string;                     
-  onCategoryChange?: (categoryId: string) => void; 
+  currentCategory?: string;
+  onCategoryChange?: (categoryId: string) => void;
 }
 
-export function Header({ 
-  currentCategory = "all", 
-  onCategoryChange
+export function Header({
+  currentCategory = "all",
+  onCategoryChange,
 }: HeaderProps) {
   const [mounted, setMounted] = useState(false);
-  const [isLauncherOpen, setIsLauncherOpen] = useState(false); 
-  const [isPaying, setIsPaying] = useState(false); // 결제 진행 중 상태
-  
+  const [isLauncherOpen, setIsLauncherOpen] = useState(false);
+  const [isPaying, setIsPaying] = useState(false);
+
+  const approvingPaymentIdsRef = useRef<Set<string>>(new Set());
   const { user, isAuthenticated, logout } = usePiNetworkAuthentication();
 
   useEffect(() => {
     setMounted(true);
   }, []);
+
+  // 서버 승인(approve) API 호출 (중복 호출 방지 + 타임아웃/에러 상세 로깅)
+  const approvePaymentOnServer = async (paymentId: string) => {
+    if (!paymentId) {
+      throw new Error("paymentId가 비어 있습니다.");
+    }
+    if (approvingPaymentIdsRef.current.has(paymentId)) {
+      return;
+    }
+
+    approvingPaymentIdsRef.current.add(paymentId);
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 15000);
+
+    try {
+      const response = await fetch("/api/payments/approve", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ paymentId }),
+        signal: controller.signal,
+      });
+
+      const rawText = await response.text();
+      let data: any = null;
+      try {
+        data = rawText ? JSON.parse(rawText) : null;
+      } catch {
+        data = rawText;
+      }
+
+      if (!response.ok) {
+        const message =
+          data?.error ||
+          data?.message ||
+          (typeof data === "string" && data) ||
+          `서버 승인 실패 (HTTP ${response.status})`;
+        throw new Error(message);
+      }
+
+      return data;
+    } finally {
+      clearTimeout(timeoutId);
+      approvingPaymentIdsRef.current.delete(paymentId);
+    }
+  };
+
+  // 서버 완료(complete) API 호출
+  const completePaymentOnServer = async (paymentId: string, txid: string) => {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 15000);
+
+    try {
+      const response = await fetch("/api/payments/complete", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ paymentId, txid }),
+        signal: controller.signal,
+      });
+
+      const rawText = await response.text();
+      let data: any = null;
+      try {
+        data = rawText ? JSON.parse(rawText) : null;
+      } catch {
+        data = rawText;
+      }
+
+      if (!response.ok) {
+        const message =
+          data?.error ||
+          data?.message ||
+          (typeof data === "string" && data) ||
+          `서버 완료 처리 실패 (HTTP ${response.status})`;
+        throw new Error(message);
+      }
+
+      return data;
+    } finally {
+      clearTimeout(timeoutId);
+    }
+  };
 
   // Pi SDK 0.01 Pi 후원 결제 로직
   const handleDonate = async () => {
@@ -44,34 +130,63 @@ export function Header({
       const paymentData = {
         amount: 0.01,
         memo: "GPNR App Development Support",
-        metadata: { type: "donation", appId: "gpnr" }
+        metadata: { type: "donation", appId: "gpnr" },
       };
 
       const callbacks = {
-        onReadyForServerApproval: (paymentId: string) => {
+        onReadyForServerApproval: async (paymentId: string) => {
           console.log("Payment Approval Required:", paymentId);
-          // 서버 승인 로직이 필요한 경우 백엔드 API 호출, 없을 경우 클라이언트 단 완료 처리 진행
+          try {
+            await approvePaymentOnServer(paymentId);
+          } catch (error: any) {
+            console.error("Server Approval Error:", error);
+            alert(
+              `결제 승인 요청에 실패했습니다: ${
+                error?.message || "알 수 없는 오류"
+              }`
+            );
+            setIsPaying(false);
+          }
         },
-        onReadyForServerCompletion: (paymentId: string, txid: string) => {
+        onReadyForServerCompletion: async (paymentId: string, txid: string) => {
           console.log("Payment Complete:", paymentId, txid);
-          alert("0.01 Pi 후원이 성공적으로 완료되었습니다! 감사합니다.");
-          setIsPaying(false);
+          try {
+            await completePaymentOnServer(paymentId, txid);
+            alert("0.01 Pi 후원이 성공적으로 완료되었습니다! 감사합니다.");
+          } catch (error: any) {
+            console.error("Server Completion Error:", error);
+            alert(
+              `결제는 전송되었으나 완료 처리에 실패했습니다: ${
+                error?.message || "알 수 없는 오류"
+              }`
+            );
+          } finally {
+            setIsPaying(false);
+          }
         },
         onCancel: (paymentId: string) => {
           console.log("Payment Cancelled:", paymentId);
           setIsPaying(false);
         },
         onError: (error: Error, payment?: any) => {
-          console.error("Payment Error:", error);
-          alert("후원 중 오류가 발생했습니다. 다시 시도해 주세요.");
+          console.error("Payment Error:", error, payment);
+          alert(
+            `후원 중 오류가 발생했습니다: ${
+              error?.message || "다시 시도해 주세요."
+            }`
+          );
           setIsPaying(false);
-        }
+        },
       };
 
       await window.Pi.createPayment(paymentData, callbacks);
-    } catch (error) {
+    } catch (error: any) {
       console.error("Donate Error:", error);
-      alert("Pi 결제창을 불러오는 중 문제가 발생했습니다.");
+      alert(
+        `Pi 결제창을 불러오는 중 문제가 발생했습니다: ${
+          error?.message || "다시 시도해 주세요."
+        }`
+      );
       setIsPaying(false);
     }
   };
@@ -84,7 +199,9 @@ export function Header({
 
   const displayId = user?.username
     ? user.username.length > 15
-      ? `${user.username.substring(0, 6)}...${user.username.substring(user.username.length - 6)}`
+      ? `${user.username.substring(0, 6)}...${user.username.substring(
+          user.username.length - 6
+        )}`
       : user.username
     : "";
 
@@ -94,24 +211,18 @@ export function Header({
       <header className="sticky top-0 z-[60] w-full bg-[#0f172a]/90 border-b border-slate-800 backdrop-blur-xl transition-colors">
         <div className="mx-auto max-w-7xl px-4">
           <div className="flex h-[60px] items-center justify-between">
-            
             {/* 로고 영역 */}
             <div className="flex items-center gap-2">
-              <span 
-                className="font-black text-2xl tracking-tighter text-purple-500 drop-shadow-[0_2px_10px_rgba(168,85,247,0.5)]"
-              >
+              <span className="font-black text-2xl tracking-tighter text-purple-500 drop-shadow-[0_2px_10px_rgba(168,85,247,0.5)]">
                 GPNR
               </span>
-              <span 
-                className="hidden sm:block text-[10px] text-slate-400 uppercase tracking-widest ml-2"
-              >
+              <span className="hidden sm:block text-[10px] text-slate-400 uppercase tracking-widest ml-2">
                 Global Pi Newsroom
               </span>
             </div>
-            
+
             {/* 우측 상단 유저 상태, 후원 버튼 및 메뉴 */}
             <div className="flex items-center gap-2.5">
-              
               {/* 0.01 Pi 후원 버튼 */}
               <button
                 onClick={handleDonate}
@@ -139,39 +250,4 @@ export function Header({
               {/* 드롭다운 토글 버튼 */}
               <button
                 onClick={() => setIsLauncherOpen(!isLauncherOpen)}
-                title="메뉴 열기"
-                className={`p-2 rounded-xl text-lg font-bold transition-all ${
-                  isLauncherOpen ? 'bg-slate-800 text-purple-400' : 'text-slate-400 hover:bg-slate-800/50'
-                }`}
-              >
-                <span className="block w-5 h-5 text-center leading-none">⋮⋮⋮</span>
-              </button>
-            </div>
-
-          </div>
-        </div>
-      </header>
-
-      {/* 런처 메뉴 드롭다운 */}
-      {isLauncherOpen && (
-        <div className="absolute right-4 top-[65px] z-50 w-72 bg-slate-900 border border-slate-800 p-4 rounded-2xl shadow-2xl animate-in fade-in slide-in-from-top-2">
-          <div className="text-xs text-slate-400 font-medium mb-1">연동된 KYC ID / 지갑 주소</div>
-          <div className="text-xs font-bold font-mono text-slate-200 break-all select-all bg-slate-950 p-2.5 rounded-xl border border-slate-800/50 mb-3">
-            {user?.username ? user.username : "등록된 ID가 없습니다."}
-          </div>
-          {isAuthenticated && (
-            <button
-              onClick={() => {
-                logout();
-                setIsLauncherOpen(false);
-              }}
-              className="w-full py-2 bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 border border-rose-500/30 font-semibold text-xs rounded-xl transition-colors"
-            >
-              KYC ID 해제 및 다시 입력하기
-            </button>
-          )}
-        </div>
-      )}
-    </div>
-  );
-}
+                title
