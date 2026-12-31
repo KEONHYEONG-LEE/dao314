@@ -1,9 +1,8 @@
 "use client";
 
-import React, { useState, useRef, useEffect } from "react";
+import React, { useState, useRef, useEffect, useCallback } from "react";
 import { ChevronLeft, ChevronRight } from "lucide-react";
 
-// [수정] 기본 영어 모드 지원을 위해 enLabel 필드 추가
 const categories = [
   { id: "all", label: "주요뉴스", enLabel: "Top News" },
   { id: "mainnet", label: "메인넷", enLabel: "Mainnet" },
@@ -21,83 +20,104 @@ const categories = [
   { id: "outlook", label: "전망시세", enLabel: "Price Outlook" },
   { id: "price", label: "가격", enLabel: "Price" },
   { id: "security", label: "보안", enLabel: "Security" },
-  { id: "legal", label: "관련법규", enLabel: "Regulations" }
-];
+  { id: "legal", label: "관련법규", enLabel: "Regulations" },
+] as const;
 
 interface CategoryTabsProps {
   selectedCategory: string;
   onCategoryChange: (category: string) => void;
-  language?: string; // [추가] 부모 컴포넌트에서 언어 상태를 직접 넘겨받을 수 있도록 허용
+  language?: string;
 }
 
-export function CategoryTabs({ selectedCategory, onCategoryChange, language }: CategoryTabsProps) {
+function readSavedLanguage(): string {
+  try {
+    return localStorage.getItem("language") || "en";
+  } catch {
+    return "en";
+  }
+}
+
+export function CategoryTabs({
+  selectedCategory,
+  onCategoryChange,
+  language,
+}: CategoryTabsProps) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const [showLeftArrow, setShowLeftArrow] = useState(false);
   const [showRightArrow, setShowRightArrow] = useState(true);
-  const [currentLang, setCurrentLang] = useState(language || "en"); // 기본 영어 모드
+  const [currentLang, setCurrentLang] = useState<string>(language || "en");
 
-  // [추가] Props로 language가 안 넘어올 경우를 대비해 localStorage 연동 안전장치 구성
   useEffect(() => {
     if (language) {
       setCurrentLang(language);
-    } else {
-      const savedLang = localStorage.getItem("language") || "en";
-      setCurrentLang(savedLang);
-
-      // 언어 변경 이벤트 감지
-      const handleStorageChange = () => {
-        const updatedLang = localStorage.getItem("language") || "en";
-        setCurrentLang(updatedLang);
-      };
-      window.addEventListener("storage", handleStorageChange);
-      return () => window.removeEventListener("storage", handleStorageChange);
+      return;
     }
+
+    setCurrentLang(readSavedLanguage());
+
+    const handleStorageChange = () => {
+      setCurrentLang(readSavedLanguage());
+    };
+
+    window.addEventListener("storage", handleStorageChange);
+    return () => window.removeEventListener("storage", handleStorageChange);
   }, [language]);
 
-  const handleScroll = () => {
-    if (scrollRef.current) {
-      const { scrollLeft, scrollWidth, clientWidth } = scrollRef.current;
-      setShowLeftArrow(scrollLeft > 10);
-      setShowRightArrow(scrollLeft < scrollWidth - clientWidth - 10);
-    }
-  };
+  const handleScroll = useCallback(() => {
+    const container = scrollRef.current;
+    if (!container) return;
+
+    const { scrollLeft, scrollWidth, clientWidth } = container;
+    setShowLeftArrow(scrollLeft > 10);
+    setShowRightArrow(scrollLeft < scrollWidth - clientWidth - 10);
+  }, []);
 
   useEffect(() => {
-    if (scrollRef.current) {
-      const activeTab = scrollRef.current.querySelector(`[data-id="${selectedCategory}"]`) as HTMLElement;
-      if (activeTab) {
-        const container = scrollRef.current;
-        const scrollLeft = activeTab.offsetLeft - container.offsetWidth / 2 + activeTab.offsetWidth / 2;
-        container.scrollTo({ left: scrollLeft, behavior: "smooth" });
-      }
+    const container = scrollRef.current;
+    if (!container) return;
+
+    const activeTab = container.querySelector(
+      `[data-id="${selectedCategory}"]`
+    ) as HTMLElement | null;
+
+    if (activeTab) {
+      const targetScrollLeft =
+        activeTab.offsetLeft -
+        container.offsetWidth / 2 +
+        activeTab.offsetWidth / 2;
+      container.scrollTo({ left: targetScrollLeft, behavior: "smooth" });
     }
-    handleScroll();
-  }, [selectedCategory]);
+
+    const frame = requestAnimationFrame(handleScroll);
+    return () => cancelAnimationFrame(frame);
+  }, [selectedCategory, handleScroll]);
 
   const scroll = (direction: "left" | "right") => {
-    if (scrollRef.current) {
-      const scrollAmount = 240;
-      scrollRef.current.scrollBy({
-        left: direction === "left" ? -scrollAmount : scrollAmount,
-        behavior: "smooth",
-      });
-    }
+    const container = scrollRef.current;
+    if (!container) return;
+
+    const scrollAmount = 240;
+    container.scrollBy({
+      left: direction === "left" ? -scrollAmount : scrollAmount,
+      behavior: "smooth",
+    });
   };
 
   useEffect(() => {
     handleScroll();
-    window.addEventListener('resize', handleScroll);
-    return () => window.removeEventListener('resize', handleScroll);
-  }, []);
+    window.addEventListener("resize", handleScroll);
+    return () => window.removeEventListener("resize", handleScroll);
+  }, [handleScroll]);
 
   return (
     <div className="w-full bg-[#0f172a]/95 backdrop-blur-xl border-b border-white/[0.05] shadow-2xl">
       <div className="mx-auto max-w-7xl relative px-2">
-        
         {showLeftArrow && (
           <div className="absolute left-0 top-0 bottom-0 w-14 z-10 flex items-center justify-start bg-gradient-to-r from-[#0f172a] via-[#0f172a]/80 to-transparent pointer-events-none">
             <button
+              type="button"
               onClick={() => scroll("left")}
+              aria-label="왼쪽 카테고리 이동"
               className="pointer-events-auto ml-1 w-7 h-7 flex items-center justify-center bg-slate-800/90 border border-slate-700/50 rounded-full text-white shadow-xl"
             >
               <ChevronLeft className="w-4 h-4" />
@@ -112,6 +132,7 @@ export function CategoryTabs({ selectedCategory, onCategoryChange, language }: C
         >
           {categories.map((category) => (
             <button
+              type="button"
               key={category.id}
               data-id={category.id}
               onClick={() => onCategoryChange(category.id)}
@@ -122,7 +143,6 @@ export function CategoryTabs({ selectedCategory, onCategoryChange, language }: C
                   : "bg-slate-800/40 text-slate-400 border-white/[0.05] hover:border-slate-600"
               }`}
             >
-              {/* [수정] 영어 모드('en')일 때는 enLabel을, 한국어 모드일 때는 label을 출력 */}
               {currentLang === "en" ? category.enLabel : category.label}
             </button>
           ))}
@@ -131,7 +151,9 @@ export function CategoryTabs({ selectedCategory, onCategoryChange, language }: C
         {showRightArrow && (
           <div className="absolute right-0 top-0 bottom-0 w-14 z-10 flex items-center justify-end bg-gradient-to-l from-[#0f172a] via-[#0f172a]/80 to-transparent pointer-events-none">
             <button
+              type="button"
               onClick={() => scroll("right")}
+              aria-label="오른쪽 카테고리 이동"
               className="pointer-events-auto mr-1 w-7 h-7 flex items-center justify-center bg-slate-800/90 border border-slate-700/50 rounded-full text-white shadow-xl"
             >
               <ChevronRight className="w-4 h-4" />
@@ -141,8 +163,13 @@ export function CategoryTabs({ selectedCategory, onCategoryChange, language }: C
       </div>
 
       <style jsx global>{`
-        .no-scrollbar::-webkit-scrollbar { display: none; }
-        .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+        .no-scrollbar::-webkit-scrollbar {
+          display: none;
+        }
+        .no-scrollbar {
+          -ms-overflow-style: none;
+          scrollbar-width: none;
+        }
       `}</style>
     </div>
   );
